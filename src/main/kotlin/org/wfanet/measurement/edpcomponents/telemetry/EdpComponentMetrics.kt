@@ -164,9 +164,11 @@ class EdpComponentMetrics(
     /**
      * The `DataProvider` resource name from [DATA_PROVIDER_NAME_ENV_VAR], or [UNKNOWN] if it is
      * unset or blank, so that a deployment that does not set it still records its metrics.
+     *
+     * @param getenv reads an environment variable; replaced in tests
      */
-    fun dataProviderNameFromEnvironment(): String =
-      System.getenv(DATA_PROVIDER_NAME_ENV_VAR)?.ifBlank { null } ?: UNKNOWN
+    fun dataProviderNameFromEnvironment(getenv: (String) -> String? = System::getenv): String =
+      getenv(DATA_PROVIDER_NAME_ENV_VAR)?.ifBlank { null } ?: UNKNOWN
 
     private const val NANOS_PER_SECOND = 1e9
 
