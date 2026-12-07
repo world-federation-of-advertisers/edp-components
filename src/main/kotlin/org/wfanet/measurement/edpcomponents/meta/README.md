@@ -205,35 +205,43 @@ tfvars.
 
 ## Metrics
 
-`MetaImpressionQueryFunction` records each query in the `meta.impression_query.queries` counter,
-with attributes `outcome` (`success`, a skip reason such as `entity_not_found`, or
-`permission_denied`, `rate_limited`, `auth_failed` or `error`) and `entity_type` (the Meta level
-queried).
+The function records the provider-neutral metrics shared by every edp-components Cloud Function
+(`org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetrics`). Every metric carries
+`data_provider_name` (the `DataProvider` resource name from the `DATA_PROVIDER_NAME` environment
+variable, or `unknown` if it is unset), `component` (`meta`) and `function` (`impression_query`).
+
+Each query is counted in `edp_component.requests` and timed, in seconds, in
+`edp_component.request.duration`, both with attributes `outcome` (`success`, a skip reason such as
+`entity_not_found`, or `permission_denied`, `rate_limited`, `auth_failed` or `error`) and `status`.
+`status` is `success` when the function answered normally, including with a skip, and `failed` when
+it answered with an HTTP error (`permission_denied`, `rate_limited`, `auth_failed` or `error`). The
+count also has `entity_type` (the Meta level queried).
 
 Each query also records the access it observed to its ad accounts in the
-`meta.account_access.last_observed` gauge: the time, in seconds since the epoch, each
-(`account_id`, `result`) pair was last seen, where `result` is `accessible`, `permission_denied` or
-`inaccessible`. An account's current access is the result with the latest time. An account is known
-from an account-level entity, or once the client has resolved the entity's account. Meta does not
-reveal the account behind an entity it hides from the token, so such a refusal is counted only by
-outcome unless the entity names its `EventGroup`: then the function looks the `EventGroup` up with
-`GetEventGroup` and records the ad account in its `entity_metadata`. Throttles, rejected
-credentials and other failures leave an account's access unchanged, and an account no report has
-queried yet has no points. Refusals are not cached, so a denied account is queried again on its next
-report and newly granted access shows up.
+`edp_component.account_access.last_observed` gauge: the time, in seconds since the epoch, each
+(`account_id`, `result`) pair was last seen, where `account_id` is the ad account without its
+`act_` prefix and `result` is `accessible`, `permission_denied` or `inaccessible`. An account's
+current access is the result with the latest time. An account is known from an account-level
+entity, or once the client has resolved the entity's account. Meta does not reveal the account
+behind an entity it hides from the token, so such a refusal is counted only by outcome unless the
+entity names its `EventGroup`: then the function looks the `EventGroup` up with `GetEventGroup` and
+records the ad account in its `entity_metadata`. Throttles, rejected credentials and other failures
+leave an account's access unchanged, and an account no report has queried yet has no points.
+Refusals are not cached, so a denied account is queried again on its next report and newly granted
+access shows up.
 
-Each of those lookups is counted in the `meta.ad_account_lookup.lookups` counter, with attribute
-`outcome`: `resolved`, `unresolved` (the `EventGroup` names no account, is for another entity, or
-belongs to another `DataProvider`) or `failed` (for example, the Kingdom was unreachable). Alert on
-both `failed` and `unresolved`: neither changes the query outcome, so neither shows anywhere else.
-Each `unresolved` lookup logs a warning naming the `EventGroup`, which points at the metadata or
-request to fix.
+Each of those lookups is counted in `edp_component.account_lookups`, with attribute `outcome`:
+`resolved`, `unresolved` (the `EventGroup` names no account, is for another entity, or belongs to
+another `DataProvider`) or `failed` (for example, the Kingdom was unreachable). Alert on both
+`failed` and `unresolved`: neither changes the query outcome, so neither shows anywhere else. Each
+`unresolved` lookup logs a warning naming the `EventGroup`, which points at the metadata or request
+to fix.
 
-Set `OTEL_METRICS_EXPORTER=google_cloud_monitoring` and `OTEL_SERVICE_NAME` (for example
-`meta.impression_query`), and grant the service account `roles/monitoring.metricWriter`, to export
-them. OpenTelemetry exporters default to `none`, so without `OTEL_METRICS_EXPORTER` nothing is
-exported. The metric names and attributes are also used by cross-media-measurement's
-`meta_impression_query_dashboard.json`; change both together.
+Set `OTEL_METRICS_EXPORTER=google_cloud_monitoring`, `OTEL_SERVICE_NAME` (for example
+`meta.impression_query`) and `DATA_PROVIDER_NAME`, and grant the service account
+`roles/monitoring.metricWriter`, to export them. OpenTelemetry exporters default to `none`, so
+without `OTEL_METRICS_EXPORTER` nothing is exported. The metric names and attributes are also used
+by cross-media-measurement's `edp_component_functions_dashboard.json`; change both together.
 
 ## Resolving accounts from EventGroups
 
@@ -258,8 +266,8 @@ world-federation-of-advertisers/cross-media-measurement#4808 adds them.
 
 Implemented: request/response handling, entity-type routing for all four Meta Insights levels,
 Insights JSON parsing with paging, ad-account-timezone `time_range` conversion, `appsecret_proof` on
-every request, skip-reason mapping, query and per-account access metrics, and attribution of
-hidden entities to ad accounts through their `EventGroup`s (see Resolving accounts from
+every request, skip-reason mapping, request, latency and per-account access metrics, and attribution
+of hidden entities to ad accounts through their `EventGroup`s (see Resolving accounts from
 EventGroups).
 
 Open TODOs (tracked in code):

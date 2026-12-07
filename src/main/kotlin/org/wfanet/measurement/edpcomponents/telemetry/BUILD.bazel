@@ -1,0 +1,21 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Metrics shared by every edp-components Cloud Function, and the SDK that exports them.
+kt_jvm_library(
+    name = "telemetry",
+    srcs = [
+        "EdpComponentMetrics.kt",
+        "EdpComponentTelemetry.kt",
+    ],
+    # Registers the `google_cloud_monitoring` exporter with OpenTelemetry autoconfiguration.
+    runtime_deps = ["//imports/java/com/google/cloud/opentelemetry:exporter_auto"],
+    deps = [
+        "//imports/java/io/opentelemetry/api",
+        "//imports/java/io/opentelemetry/sdk",
+        "//imports/java/io/opentelemetry/sdk:sdk_autoconfigure",
+        "//imports/java/io/opentelemetry/sdk:sdk_common",
+        "//imports/java/io/opentelemetry/sdk:sdk_metrics",
+    ],
+)
