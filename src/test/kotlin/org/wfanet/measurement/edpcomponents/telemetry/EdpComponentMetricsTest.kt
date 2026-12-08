@@ -24,6 +24,7 @@ import io.opentelemetry.sdk.metrics.data.MetricData
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
 import java.time.Duration
 import java.time.Instant
+import kotlin.test.assertFailsWith
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -68,6 +69,29 @@ class EdpComponentMetricsTest {
         EXTRA,
         "campaign",
       )
+  }
+
+  @Test
+  fun `recordRequest does not let function attributes override the shared labels`() {
+    metrics.recordRequest(
+      EdpComponentMetrics.Status.FAILED,
+      "rate_limited",
+      Duration.ofMillis(300),
+      Attributes.builder()
+        .put(EdpComponentMetrics.DATA_PROVIDER_NAME, "dataProviders/other")
+        .put(EdpComponentMetrics.COMPONENT, "other_component")
+        .put(EdpComponentMetrics.FUNCTION, "other_function")
+        .put(EdpComponentMetrics.STATUS, "success")
+        .put(EdpComponentMetrics.OUTCOME, "success")
+        .build(),
+    )
+
+    val attributes = collect("edp_component.requests").longSumData.points.single().attributes
+    assertThat(attributes.get(EdpComponentMetrics.DATA_PROVIDER_NAME)).isEqualTo(DATA_PROVIDER_NAME)
+    assertThat(attributes.get(EdpComponentMetrics.COMPONENT)).isEqualTo(COMPONENT)
+    assertThat(attributes.get(EdpComponentMetrics.FUNCTION)).isEqualTo(FUNCTION)
+    assertThat(attributes.get(EdpComponentMetrics.STATUS)).isEqualTo("failed")
+    assertThat(attributes.get(EdpComponentMetrics.OUTCOME)).isEqualTo("rate_limited")
   }
 
   @Test
@@ -144,11 +168,13 @@ class EdpComponentMetricsTest {
   }
 
   @Test
-  fun `dataProviderNameFromEnvironment returns unknown when the variable is unset or blank`() {
-    assertThat(EdpComponentMetrics.dataProviderNameFromEnvironment { null })
-      .isEqualTo(EdpComponentMetrics.UNKNOWN)
-    assertThat(EdpComponentMetrics.dataProviderNameFromEnvironment { " " })
-      .isEqualTo(EdpComponentMetrics.UNKNOWN)
+  fun `dataProviderNameFromEnvironment throws when the variable is unset or blank`() {
+    assertFailsWith<IllegalStateException> {
+      EdpComponentMetrics.dataProviderNameFromEnvironment { null }
+    }
+    assertFailsWith<IllegalStateException> {
+      EdpComponentMetrics.dataProviderNameFromEnvironment { " " }
+    }
   }
 
   companion object {

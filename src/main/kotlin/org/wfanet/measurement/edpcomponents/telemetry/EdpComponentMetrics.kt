@@ -44,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap
  * The names and attributes are also used by the EDP Component Functions dashboard in
  * cross-media-measurement (`edp_component_functions_dashboard.json`); change both together.
  *
- * @param dataProviderName resource name of the `DataProvider` the function serves, or [UNKNOWN]
+ * @param dataProviderName resource name of the `DataProvider` the function serves
  * @param component the component the function belongs to, such as `meta`
  * @param function the function within [component], such as `impression_query`
  */
@@ -100,7 +100,8 @@ class EdpComponentMetrics(
 
   /**
    * Records one request that ended with [status] and [outcome] after [duration]. [attributes] are
-   * added to the request count only, so they do not multiply the duration histogram's series.
+   * added to the request count only, so they do not multiply the duration histogram's series. The
+   * shared labels are added after [attributes], so [attributes] cannot override them.
    */
   fun recordRequest(
     status: Status,
@@ -110,7 +111,7 @@ class EdpComponentMetrics(
   ) {
     val outcomeAttributes =
       baseAttributes.toBuilder().put(STATUS, status.label).put(OUTCOME, outcome).build()
-    requests.add(1, outcomeAttributes.toBuilder().putAll(attributes).build())
+    requests.add(1, attributes.toBuilder().putAll(outcomeAttributes).build())
     requestDuration.record(duration.toNanos() / NANOS_PER_SECOND, outcomeAttributes)
   }
 
@@ -155,20 +156,22 @@ class EdpComponentMetrics(
     /** Access to an account that a request observed. The function defines the values. */
     val RESULT: AttributeKey<String> = AttributeKey.stringKey("result")
 
-    /** [DATA_PROVIDER_NAME] when the deployment does not supply one. */
-    const val UNKNOWN = "unknown"
-
     /** Environment variable through which the deployment supplies [DATA_PROVIDER_NAME]. */
     const val DATA_PROVIDER_NAME_ENV_VAR = "DATA_PROVIDER_NAME"
 
     /**
-     * The `DataProvider` resource name from [DATA_PROVIDER_NAME_ENV_VAR], or [UNKNOWN] if it is
-     * unset or blank, so that a deployment that does not set it still records its metrics.
+     * The `DataProvider` resource name from [DATA_PROVIDER_NAME_ENV_VAR]. It is required, so that
+     * metrics from a misconfigured deployment are never combined under a placeholder label.
      *
      * @param getenv reads an environment variable; replaced in tests
+     * @throws IllegalStateException if [DATA_PROVIDER_NAME_ENV_VAR] is unset or blank
      */
     fun dataProviderNameFromEnvironment(getenv: (String) -> String? = System::getenv): String =
-      getenv(DATA_PROVIDER_NAME_ENV_VAR)?.ifBlank { null } ?: UNKNOWN
+      getenv(DATA_PROVIDER_NAME_ENV_VAR)?.ifBlank { null }
+        ?: error(
+          "$DATA_PROVIDER_NAME_ENV_VAR not set (the resource name of the DataProvider the " +
+            "function serves, such as dataProviders/123)"
+        )
 
     private const val NANOS_PER_SECOND = 1e9
 

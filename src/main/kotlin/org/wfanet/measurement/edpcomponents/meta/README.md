@@ -207,14 +207,16 @@ tfvars.
 
 The function records the provider-neutral metrics shared by every edp-components Cloud Function
 (`org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetrics`). Every metric carries
-`data_provider_name` (the `DataProvider` resource name from the `DATA_PROVIDER_NAME` environment
-variable, or `unknown` if it is unset), `component` (`meta`) and `function` (`impression_query`).
+`data_provider_name` (the `DataProvider` resource name from the required `DATA_PROVIDER_NAME`
+environment variable; the function fails to start without it), `component` (`meta`) and `function`
+(`impression_query`).
 
 Each query is counted in `edp_component.requests` and timed, in seconds, in
 `edp_component.request.duration`, both with attributes `outcome` (`success`, a skip reason such as
 `entity_not_found`, or `permission_denied`, `rate_limited`, `auth_failed` or `error`) and `status`.
-`status` is `success` when the function answered normally, including with a skip, and `failed` when
-it answered with an HTTP error (`permission_denied`, `rate_limited`, `auth_failed` or `error`). The
+`status` is `failed` when the function answered with an HTTP error (`permission_denied`,
+`rate_limited`, `auth_failed` or `error`) or the Meta query itself failed (`api_error`), and
+`success` otherwise, including the skips `filter_not_supported` and `entity_not_found`. The
 count also has `entity_type` (the Meta level queried).
 
 Each query also records the access it observed to its ad accounts in the

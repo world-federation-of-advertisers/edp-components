@@ -71,7 +71,7 @@ class MetaImpressionQueryFunction(
    * Builds the function from its environment, as the Functions Framework does. See
    * [MetaEnvironment.marketingApiClient] for the Meta credentials and
    * [MetaEnvironment.cmmsAdAccountResolver] for the optional CMMS connection. Metrics are labeled
-   * with the `DataProvider` named by `DATA_PROVIDER_NAME` (see
+   * with the `DataProvider` named by the required `DATA_PROVIDER_NAME` (see
    * [EdpComponentMetrics.dataProviderNameFromEnvironment]).
    */
   constructor() :

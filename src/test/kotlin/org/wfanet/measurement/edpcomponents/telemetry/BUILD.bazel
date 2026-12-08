@@ -10,6 +10,7 @@ kt_jvm_test(
         "//imports/java/io/opentelemetry/sdk:sdk_metrics",
         "//imports/java/io/opentelemetry/sdk/testing",
         "//imports/java/org/junit",
+        "//imports/kotlin/test",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/telemetry",
     ],
 )

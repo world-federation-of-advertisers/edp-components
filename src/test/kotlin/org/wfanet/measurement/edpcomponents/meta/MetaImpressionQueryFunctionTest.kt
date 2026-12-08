@@ -16,7 +16,6 @@
 
 package org.wfanet.measurement.edpcomponents.meta
 
-import com.google.cloud.functions.HttpRequest
 import com.google.cloud.functions.HttpResponse
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
@@ -25,11 +24,7 @@ import com.google.type.Interval
 import com.google.type.interval
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
-import java.io.BufferedReader
 import java.io.BufferedWriter
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.io.OutputStream
 import java.time.Clock
 import java.time.Instant
@@ -142,69 +137,6 @@ class MetaImpressionQueryFunctionTest {
     override fun knownAdAccountId(target: MetaInsightsTarget): String? =
       if (target.level == "account") target.nodeId.removePrefix("act_")
       else knownAdAccounts[target.nodeId]
-  }
-
-  /** Minimal [HttpRequest] exposing a fixed binary body; unused accessors return empty defaults. */
-  private class FakeHttpRequest(private val body: ByteArray) : HttpRequest {
-    override fun getInputStream(): InputStream = ByteArrayInputStream(body)
-
-    override fun getReader(): BufferedReader = ByteArrayInputStream(body).bufferedReader()
-
-    override fun getMethod(): String = "POST"
-
-    override fun getUri(): String = "/"
-
-    override fun getPath(): String = "/"
-
-    override fun getQuery(): Optional<String> = Optional.empty()
-
-    override fun getQueryParameters(): Map<String, List<String>> = emptyMap()
-
-    override fun getParts(): Map<String, HttpRequest.HttpPart> = emptyMap()
-
-    override fun getContentType(): Optional<String> = Optional.of("application/x-protobuf")
-
-    override fun getContentLength(): Long = body.size.toLong()
-
-    override fun getCharacterEncoding(): Optional<String> = Optional.empty()
-
-    override fun getHeaders(): Map<String, List<String>> = emptyMap()
-  }
-
-  /** Minimal [HttpResponse] capturing status, content type, and written bytes. */
-  private class FakeHttpResponse : HttpResponse {
-    var statusCode: Int? = null
-      private set
-
-    var contentTypeValue: String? = null
-      private set
-
-    private val output = ByteArrayOutputStream()
-
-    val body: ByteArray
-      get() = output.toByteArray()
-
-    override fun setStatusCode(code: Int) {
-      statusCode = code
-    }
-
-    override fun setStatusCode(code: Int, message: String) {
-      statusCode = code
-    }
-
-    override fun setContentType(contentType: String) {
-      contentTypeValue = contentType
-    }
-
-    override fun getContentType(): Optional<String> = Optional.ofNullable(contentTypeValue)
-
-    override fun appendHeader(header: String, value: String) {}
-
-    override fun getHeaders(): Map<String, List<String>> = emptyMap()
-
-    override fun getOutputStream(): OutputStream = output
-
-    override fun getWriter(): BufferedWriter = output.bufferedWriter()
   }
 
   private data class RoutingCase(
@@ -757,13 +689,17 @@ class MetaImpressionQueryFunctionTest {
   }
 
   @Test
-  fun `service records a skip as a success and an HTTP error as a failure`() {
+  fun `service records a normal skip as a success and a failed query as a failure`() {
     serve(
       FakeMetaInsightsClient(throwable = MetaEntityNotFoundException("nope", "111")),
       request(entityIds = listOf("111")).toByteArray(),
     )
     serve(
       FakeMetaInsightsClient(throwable = MetaRateLimitException("slow down")),
+      request(entityIds = listOf("111")).toByteArray(),
+    )
+    serve(
+      FakeMetaInsightsClient(throwable = MetaApiException("boom")),
       request(entityIds = listOf("111")).toByteArray(),
     )
 
@@ -777,7 +713,14 @@ class MetaImpressionQueryFunctionTest {
             it.attributes.get(EdpComponentMetrics.STATUS)
         }
     assertThat(statusByOutcome)
-      .containsExactly("entity_not_found", "success", "rate_limited", "failed")
+      .containsExactly(
+        "entity_not_found",
+        "success",
+        "rate_limited",
+        "failed",
+        "api_error",
+        "failed",
+      )
   }
 
   @Test

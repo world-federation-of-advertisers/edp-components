@@ -30,7 +30,7 @@ import org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetrics
  * - the [AccountAccess] each query observed to an ad account;
  * - each lookup of the ad account in a refused entity's `EventGroup`, with its [LookupOutcome].
  *
- * @param dataProviderName resource name of Meta's `DataProvider`, or [EdpComponentMetrics.UNKNOWN]
+ * @param dataProviderName resource name of Meta's `DataProvider`
  */
 class MetaImpressionQueryMetrics(meter: Meter, dataProviderName: String) {
   private val metrics = EdpComponentMetrics(meter, dataProviderName, COMPONENT, FUNCTION)
@@ -56,8 +56,9 @@ class MetaImpressionQueryMetrics(meter: Meter, dataProviderName: String) {
   }
 
   /**
-   * How an impression query ended, with the label it is recorded under and its [status]: a skip is
-   * a normal answer, while an HTTP error status is a failure.
+   * How an impression query ended, with the label it is recorded under and its [status]. A skip
+   * because the filter is not supported or the entity was not found is a normal answer; an HTTP
+   * error status, or a skip because the Meta query itself failed, is a failure.
    */
   enum class Outcome(val label: String, val status: EdpComponentMetrics.Status) {
     /** Answered with an impression count. */
@@ -66,8 +67,11 @@ class MetaImpressionQueryMetrics(meter: Meter, dataProviderName: String) {
     FILTER_NOT_SUPPORTED("filter_not_supported", EdpComponentMetrics.Status.SUCCESS),
     /** Skipped with `ENTITY_NOT_FOUND`: the entity is missing or the token cannot see it. */
     ENTITY_NOT_FOUND("entity_not_found", EdpComponentMetrics.Status.SUCCESS),
-    /** Skipped with `API_ERROR`. */
-    API_ERROR("api_error", EdpComponentMetrics.Status.SUCCESS),
+    /**
+     * Skipped with `API_ERROR`: the Meta query failed, for example in transport or while parsing
+     * the response, so it is a failure although the function answers with a skip.
+     */
+    API_ERROR("api_error", EdpComponentMetrics.Status.FAILED),
     /** HTTP 403: the token is valid but has not been granted the ad account. */
     PERMISSION_DENIED("permission_denied", EdpComponentMetrics.Status.FAILED),
     /** HTTP 429: Meta throttled the query. */
