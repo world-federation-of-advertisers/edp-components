@@ -66,7 +66,11 @@ class MetaImpressionQueryFunctionDeployJarTest {
       )
     val port = runBlocking {
       functionProcess.start(
-        mapOf("META_ACCESS_TOKEN" to "dummy-token", "META_APP_SECRET" to "dummy-secret")
+        mapOf(
+          "META_ACCESS_TOKEN" to "dummy-token",
+          "META_APP_SECRET" to "dummy-secret",
+          "DATA_PROVIDER_NAME" to "dataProviders/edp-meta",
+        )
       )
     }
 

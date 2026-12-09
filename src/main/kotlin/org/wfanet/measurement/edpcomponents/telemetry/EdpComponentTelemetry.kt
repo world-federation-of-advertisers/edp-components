@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package org.wfanet.measurement.edpcomponents.meta
+package org.wfanet.measurement.edpcomponents.telemetry
 
 import io.opentelemetry.api.metrics.Meter
 import io.opentelemetry.sdk.OpenTelemetrySdk
@@ -25,11 +25,11 @@ import java.util.logging.Level
 import java.util.logging.Logger
 
 /**
- * OpenTelemetry SDK for the Meta Cloud Functions, configured from the standard `OTEL_*` environment
- * variables. Every exporter defaults to `none`, so nothing is exported unless the deployment opts
- * in, for example with `OTEL_METRICS_EXPORTER=google_cloud_monitoring`.
+ * OpenTelemetry SDK for the edp-components Cloud Functions, configured from the standard `OTEL_*`
+ * environment variables. Every exporter defaults to `none`, so nothing is exported unless the
+ * deployment opts in, for example with `OTEL_METRICS_EXPORTER=google_cloud_monitoring`.
  */
-internal object MetaTelemetry {
+object EdpComponentTelemetry {
   private val sdk: OpenTelemetrySdk =
     AutoConfiguredOpenTelemetrySdk.builder()
       // Defaults only: `OTEL_*` environment variables and system properties take precedence.
@@ -43,7 +43,7 @@ internal object MetaTelemetry {
       .build()
       .openTelemetrySdk
 
-  /** Meter for the Meta Cloud Functions' instruments. */
+  /** Meter for the edp-components Cloud Functions' instruments. */
   val meter: Meter = sdk.getMeter(INSTRUMENTATION_SCOPE)
 
   /**
@@ -68,9 +68,9 @@ internal object MetaTelemetry {
       false
     }
 
-  private const val INSTRUMENTATION_SCOPE = "org.wfanet.measurement.edpcomponents.meta"
+  private const val INSTRUMENTATION_SCOPE = "org.wfanet.measurement.edpcomponents"
   // Short, because the flush runs inside the function's request timeout: a slow export must not
   // turn a meaningful 429 or 502 into a timeout for the caller.
   private val FLUSH_TIMEOUT: Duration = Duration.ofSeconds(2)
-  private val logger: Logger = Logger.getLogger(MetaTelemetry::class.java.name)
+  private val logger: Logger = Logger.getLogger(EdpComponentTelemetry::class.java.name)
 }

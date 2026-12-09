@@ -207,6 +207,7 @@ class MetaImpressionQueryFunctionInvokerTest {
         mapOf(
           "META_ACCESS_TOKEN" to "dummy-token",
           "META_APP_SECRET" to "dummy-secret",
+          "DATA_PROVIDER_NAME" to "dataProviders/edp-meta",
           "META_GRAPH_API_BASE" to "http://127.0.0.1:${metaServer.address.port}",
         ) + extraEnv
       )

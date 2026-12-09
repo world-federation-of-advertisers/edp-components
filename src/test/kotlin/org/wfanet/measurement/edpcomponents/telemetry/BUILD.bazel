@@ -1,0 +1,16 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_test")
+
+kt_jvm_test(
+    name = "EdpComponentMetricsTest",
+    srcs = ["EdpComponentMetricsTest.kt"],
+    test_class = "org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetricsTest",
+    deps = [
+        "//imports/java/com/google/common/truth",
+        "//imports/java/io/opentelemetry/api",
+        "//imports/java/io/opentelemetry/sdk:sdk_metrics",
+        "//imports/java/io/opentelemetry/sdk/testing",
+        "//imports/java/org/junit",
+        "//imports/kotlin/test",
+        "//src/main/kotlin/org/wfanet/measurement/edpcomponents/telemetry",
+    ],
+)

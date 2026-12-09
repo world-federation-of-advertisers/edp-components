@@ -22,6 +22,8 @@ import com.google.cloud.functions.HttpResponse
 import java.time.Clock
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.time.TimeSource
+import kotlin.time.toJavaDuration
 import kotlinx.coroutines.runBlocking
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
@@ -30,6 +32,8 @@ import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponseKt.
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponseKt.skipDetail
 import org.wfanet.measurement.api.v2alpha.ImpressionQuery
 import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryResponse
+import org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetrics
+import org.wfanet.measurement.edpcomponents.telemetry.EdpComponentTelemetry
 
 /**
  * Meta's implementation of the `DataProviderImpressionQuery` cloud function (Cloud Functions Gen
@@ -66,13 +70,19 @@ class MetaImpressionQueryFunction(
   /**
    * Builds the function from its environment, as the Functions Framework does. See
    * [MetaEnvironment.marketingApiClient] for the Meta credentials and
-   * [MetaEnvironment.cmmsAdAccountResolver] for the optional CMMS connection.
+   * [MetaEnvironment.cmmsAdAccountResolver] for the optional CMMS connection. Metrics are labeled
+   * with the `DataProvider` named by the required `DATA_PROVIDER_NAME` (see
+   * [EdpComponentMetrics.dataProviderNameFromEnvironment]).
    */
   constructor() :
     this(
       insightsClient = MetaEnvironment.marketingApiClient(),
-      metrics = MetaImpressionQueryMetrics(MetaTelemetry.meter),
-      flushTelemetry = { MetaTelemetry.flush() },
+      metrics =
+        MetaImpressionQueryMetrics(
+          EdpComponentTelemetry.meter,
+          EdpComponentMetrics.dataProviderNameFromEnvironment(),
+        ),
+      flushTelemetry = { EdpComponentTelemetry.flush() },
       clock = Clock.systemUTC(),
       adAccountResolver = MetaEnvironment.cmmsAdAccountResolver(),
     )
@@ -81,6 +91,7 @@ class MetaImpressionQueryFunction(
     // Catch everything here so a failure (proto parse, an unroutable entity, etc.) is logged on the
     // Meta side and surfaced as an HTTP 500, rather than propagating with no local trace. Mirrors
     // the cloud functions in cross-media-measurement.
+    val started = TimeSource.Monotonic.markNow()
     var outcome = MetaImpressionQueryMetrics.Outcome.ERROR
     var entityType = UNKNOWN_ENTITY_TYPE
     try {
@@ -115,7 +126,7 @@ class MetaImpressionQueryFunction(
       outcome = MetaImpressionQueryMetrics.Outcome.ERROR
       response.setStatusCode(HTTP_INTERNAL_SERVER_ERROR)
     } finally {
-      metrics.recordQuery(outcome, entityType)
+      metrics.recordQuery(outcome, entityType, started.elapsedNow().toJavaDuration())
       flushTelemetry()
     }
   }

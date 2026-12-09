@@ -16,19 +16,15 @@
 
 package org.wfanet.measurement.edpcomponents.meta
 
-import com.google.cloud.functions.HttpRequest
 import com.google.cloud.functions.HttpResponse
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.timestamp
 import com.google.type.Interval
 import com.google.type.interval
 import io.opentelemetry.sdk.metrics.SdkMeterProvider
 import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
-import java.io.BufferedReader
 import java.io.BufferedWriter
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.io.OutputStream
 import java.time.Clock
 import java.time.Instant
@@ -46,13 +42,15 @@ import org.wfanet.measurement.api.v2alpha.ImpressionQueryKt.eventFilter
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.impressionQuery
+import org.wfanet.measurement.edpcomponents.telemetry.EdpComponentMetrics
 
 @RunWith(JUnit4::class)
 class MetaImpressionQueryFunctionTest {
   private val metricReader = InMemoryMetricReader.create()
   private val metrics =
     MetaImpressionQueryMetrics(
-      SdkMeterProvider.builder().registerMetricReader(metricReader).build().get("test")
+      SdkMeterProvider.builder().registerMetricReader(metricReader).build().get("test"),
+      DATA_PROVIDER_NAME,
     )
   private var flushes = 0
 
@@ -66,11 +64,11 @@ class MetaImpressionQueryFunctionTest {
   private fun recordedQueries(): Map<Pair<String?, String?>, Long> =
     metricReader
       .collectAllMetrics()
-      .filter { it.name == "meta.impression_query.queries" }
+      .filter { it.name == "edp_component.requests" }
       .flatMap { it.longSumData.points }
       .associate { point ->
         Pair(
-          point.attributes.get(MetaImpressionQueryMetrics.OUTCOME),
+          point.attributes.get(EdpComponentMetrics.OUTCOME),
           point.attributes.get(MetaImpressionQueryMetrics.ENTITY_TYPE),
         ) to point.value
       }
@@ -79,22 +77,20 @@ class MetaImpressionQueryFunctionTest {
   private fun recordedLookups(): Map<String?, Long> =
     metricReader
       .collectAllMetrics()
-      .filter { it.name == "meta.ad_account_lookup.lookups" }
+      .filter { it.name == "edp_component.account_lookups" }
       .flatMap { it.longSumData.points }
-      .associate { point ->
-        point.attributes.get(MetaImpressionQueryMetrics.OUTCOME) to point.value
-      }
+      .associate { point -> point.attributes.get(EdpComponentMetrics.OUTCOME) to point.value }
 
   /** Last-observed times recorded, in epoch seconds, by (account ID, result). */
   private fun recordedAccountAccess(): Map<Pair<String?, String?>, Long> =
     metricReader
       .collectAllMetrics()
-      .filter { it.name == "meta.account_access.last_observed" }
+      .filter { it.name == "edp_component.account_access.last_observed" }
       .flatMap { it.longGaugeData.points }
       .associate { point ->
         Pair(
-          point.attributes.get(MetaImpressionQueryMetrics.ACCOUNT_ID),
-          point.attributes.get(MetaImpressionQueryMetrics.RESULT),
+          point.attributes.get(EdpComponentMetrics.ACCOUNT_ID),
+          point.attributes.get(EdpComponentMetrics.RESULT),
         ) to point.value
       }
 
@@ -141,69 +137,6 @@ class MetaImpressionQueryFunctionTest {
     override fun knownAdAccountId(target: MetaInsightsTarget): String? =
       if (target.level == "account") target.nodeId.removePrefix("act_")
       else knownAdAccounts[target.nodeId]
-  }
-
-  /** Minimal [HttpRequest] exposing a fixed binary body; unused accessors return empty defaults. */
-  private class FakeHttpRequest(private val body: ByteArray) : HttpRequest {
-    override fun getInputStream(): InputStream = ByteArrayInputStream(body)
-
-    override fun getReader(): BufferedReader = ByteArrayInputStream(body).bufferedReader()
-
-    override fun getMethod(): String = "POST"
-
-    override fun getUri(): String = "/"
-
-    override fun getPath(): String = "/"
-
-    override fun getQuery(): Optional<String> = Optional.empty()
-
-    override fun getQueryParameters(): Map<String, List<String>> = emptyMap()
-
-    override fun getParts(): Map<String, HttpRequest.HttpPart> = emptyMap()
-
-    override fun getContentType(): Optional<String> = Optional.of("application/x-protobuf")
-
-    override fun getContentLength(): Long = body.size.toLong()
-
-    override fun getCharacterEncoding(): Optional<String> = Optional.empty()
-
-    override fun getHeaders(): Map<String, List<String>> = emptyMap()
-  }
-
-  /** Minimal [HttpResponse] capturing status, content type, and written bytes. */
-  private class FakeHttpResponse : HttpResponse {
-    var statusCode: Int? = null
-      private set
-
-    var contentTypeValue: String? = null
-      private set
-
-    private val output = ByteArrayOutputStream()
-
-    val body: ByteArray
-      get() = output.toByteArray()
-
-    override fun setStatusCode(code: Int) {
-      statusCode = code
-    }
-
-    override fun setStatusCode(code: Int, message: String) {
-      statusCode = code
-    }
-
-    override fun setContentType(contentType: String) {
-      contentTypeValue = contentType
-    }
-
-    override fun getContentType(): Optional<String> = Optional.ofNullable(contentTypeValue)
-
-    override fun appendHeader(header: String, value: String) {}
-
-    override fun getHeaders(): Map<String, List<String>> = emptyMap()
-
-    override fun getOutputStream(): OutputStream = output
-
-    override fun getWriter(): BufferedWriter = output.bufferedWriter()
   }
 
   private data class RoutingCase(
@@ -710,6 +643,87 @@ class MetaImpressionQueryFunctionTest {
   }
 
   @Test
+  fun `service labels every metric with the DataProvider, component, and function`() {
+    adAccountResolver = MetaAdAccountResolver { _, _ -> "999" }
+
+    serve(
+      FakeMetaInsightsClient(throwable = MetaEntityNotFoundException("nope", "111")),
+      requestWithEventGroups(mapOf("111" to EVENT_GROUP_NAME)).toByteArray(),
+    )
+
+    val points =
+      metricReader.collectAllMetrics().flatMap { metric ->
+        metric.data.points.map { metric.name to it.attributes }
+      }
+    assertThat(points.map { it.first })
+      .containsAtLeast(
+        "edp_component.requests",
+        "edp_component.request.duration",
+        "edp_component.account_access.last_observed",
+        "edp_component.account_lookups",
+      )
+    for ((name, attributes) in points) {
+      assertWithMessage(name)
+        .that(attributes.get(EdpComponentMetrics.DATA_PROVIDER_NAME))
+        .isEqualTo(DATA_PROVIDER_NAME)
+      assertWithMessage(name).that(attributes.get(EdpComponentMetrics.COMPONENT)).isEqualTo("meta")
+      assertWithMessage(name)
+        .that(attributes.get(EdpComponentMetrics.FUNCTION))
+        .isEqualTo("impression_query")
+    }
+  }
+
+  @Test
+  fun `service records each query's duration by outcome`() {
+    serve(FakeMetaInsightsClient(result = 1L), request(entityIds = listOf("111")).toByteArray())
+
+    val durations =
+      metricReader
+        .collectAllMetrics()
+        .filter { it.name == "edp_component.request.duration" }
+        .flatMap { it.histogramData.points }
+    assertThat(durations.map { it.attributes.get(EdpComponentMetrics.OUTCOME) to it.count })
+      .containsExactly("success" to 1L)
+    // The entity type labels only the request count.
+    assertThat(durations.single().attributes.get(MetaImpressionQueryMetrics.ENTITY_TYPE)).isNull()
+  }
+
+  @Test
+  fun `service records a normal skip as a success and a failed query as a failure`() {
+    serve(
+      FakeMetaInsightsClient(throwable = MetaEntityNotFoundException("nope", "111")),
+      request(entityIds = listOf("111")).toByteArray(),
+    )
+    serve(
+      FakeMetaInsightsClient(throwable = MetaRateLimitException("slow down")),
+      request(entityIds = listOf("111")).toByteArray(),
+    )
+    serve(
+      FakeMetaInsightsClient(throwable = MetaApiException("boom")),
+      request(entityIds = listOf("111")).toByteArray(),
+    )
+
+    val statusByOutcome =
+      metricReader
+        .collectAllMetrics()
+        .filter { it.name == "edp_component.requests" }
+        .flatMap { it.longSumData.points }
+        .associate {
+          it.attributes.get(EdpComponentMetrics.OUTCOME) to
+            it.attributes.get(EdpComponentMetrics.STATUS)
+        }
+    assertThat(statusByOutcome)
+      .containsExactly(
+        "entity_not_found",
+        "success",
+        "rate_limited",
+        "failed",
+        "api_error",
+        "failed",
+      )
+  }
+
+  @Test
   fun `service records a malformed request as an error of unknown entity type`() {
     serve(FakeMetaInsightsClient(), "not a valid proto".toByteArray())
 
@@ -828,7 +842,7 @@ class MetaImpressionQueryFunctionTest {
     entityIds: List<String>,
   ) = dataProviderImpressionQueryRequest {
     requestId = REQUEST_ID
-    dataProvider = "dataProviders/edp-meta"
+    dataProvider = DATA_PROVIDER_NAME
     query = impressionQuery {
       for (id in entityIds) {
         entities += entity {
@@ -861,8 +875,9 @@ class MetaImpressionQueryFunctionTest {
     }
 
   companion object {
-    private const val EVENT_GROUP_NAME = "dataProviders/edp-meta/eventGroups/eg-111"
-    private const val OTHER_EVENT_GROUP_NAME = "dataProviders/edp-meta/eventGroups/eg-222"
+    private const val DATA_PROVIDER_NAME = "dataProviders/edp-meta"
+    private const val EVENT_GROUP_NAME = "$DATA_PROVIDER_NAME/eventGroups/eg-111"
+    private const val OTHER_EVENT_GROUP_NAME = "$DATA_PROVIDER_NAME/eventGroups/eg-222"
     private const val REQUEST_ID = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
     private const val NOW_SECONDS = 1_760_000_000L
     private val CLOCK: Clock = Clock.fixed(Instant.ofEpochSecond(NOW_SECONDS), ZoneOffset.UTC)

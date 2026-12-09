@@ -196,7 +196,7 @@ class DeployedFunctionTest {
     val queryResponse: DataProviderImpressionQueryResponse = query(request)
 
     // The response is the same whether or not the lookup succeeds; the caller checks the
-    // `meta.ad_account_lookup.lookups` metric for a `resolved` lookup.
+    // `edp_component.account_lookups` metric for a `resolved` lookup.
     assertThat(queryResponse.requestId).isEqualTo(request.requestId)
     assertThat(queryResponse.skipped.reason).isEqualTo(SkipReason.ENTITY_NOT_FOUND)
     logger.info("RESULT: the function skipped the hidden entity with ENTITY_NOT_FOUND")

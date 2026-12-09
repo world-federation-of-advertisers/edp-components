@@ -1,0 +1,20 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
+
+package(
+    default_testonly = True,
+    default_visibility = ["//visibility:public"],
+)
+
+# Contract test that every edp-components function's metrics test extends.
+kt_jvm_library(
+    name = "testing",
+    srcs = ["EdpComponentMetricsContractTest.kt"],
+    deps = [
+        "//imports/java/com/google/common/truth",
+        "//imports/java/io/opentelemetry/api",
+        "//imports/java/io/opentelemetry/sdk:sdk_metrics",
+        "//imports/java/io/opentelemetry/sdk/testing",
+        "//imports/java/org/junit",
+        "//src/main/kotlin/org/wfanet/measurement/edpcomponents/telemetry",
+    ],
+)
