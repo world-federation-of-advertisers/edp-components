@@ -65,13 +65,15 @@ class MetaImpressionQueryFunction(
   private val flushTelemetry: () -> Unit,
   private val clock: Clock,
   private val adAccountResolver: MetaAdAccountResolver?,
+  private val mediaEventTemplates: Set<String> = emptySet(),
 ) : HttpFunction {
 
   /**
    * Builds the function from its environment, as the Functions Framework does. See
    * [MetaEnvironment.marketingApiClient] for the Meta credentials and
-   * [MetaEnvironment.cmmsAdAccountResolver] for the optional CMMS connection. Metrics are labeled
-   * with the `DataProvider` named by the required `DATA_PROVIDER_NAME` (see
+   * [MetaEnvironment.cmmsAdAccountResolver] for the optional CMMS connection, and
+   * [MetaEnvironment.mediaEventTemplates] for the filter that admits every media type. Metrics are
+   * labeled with the `DataProvider` named by the required `DATA_PROVIDER_NAME` (see
    * [EdpComponentMetrics.dataProviderNameFromEnvironment]).
    */
   constructor() :
@@ -85,6 +87,7 @@ class MetaImpressionQueryFunction(
       flushTelemetry = { EdpComponentTelemetry.flush() },
       clock = Clock.systemUTC(),
       adAccountResolver = MetaEnvironment.cmmsAdAccountResolver(),
+      mediaEventTemplates = MetaEnvironment.mediaEventTemplates(),
     )
 
   override fun service(request: HttpRequest, response: HttpResponse) {
@@ -218,17 +221,22 @@ class MetaImpressionQueryFunction(
   /**
    * Translates the CEL [expression] to a Meta demographic breakdown, or returns null if it cannot
    * be expressed (→ `FILTER_NOT_SUPPORTED`). An empty expression — or the trivially-true `true`
-   * tautology — means "no filter" (all impressions).
+   * tautology — means "no filter" (all impressions). So does a filter that admits every one of the
+   * [mediaEventTemplates] and nothing else, such as the AMI impression qualification filter, since
+   * every impression sets one of them (see [MediaTemplateFilter]).
    *
-   * TODO(@jojijacob): Parse `age_group` + `gender` predicates into [MetaDemographicFilter]. CMM age
-   *   groups are unions of Meta's fixed brackets, so map each covered group to its brackets; a
-   *   boundary off Meta's bracket edges, or any non-demographic predicate, → null (unsupported).
-   *   Until implemented, only the unfiltered case is handled; filtered queries return
-   *   FILTER_NOT_SUPPORTED, which the post-processor treats as a skip (safe, not a false failure).
+   * Demographic terms are not translated: the age and gender on the `DataProvider`'s labeled
+   * impressions come from the VID model, while Meta Insights breaks impressions down by Meta's own
+   * age and gender, so the two counts would differ even when nothing is wrong. They skip with
+   * `FILTER_NOT_SUPPORTED`, which the post-processor treats as a skip rather than a failure.
    */
   private fun translateFilter(expression: String): MetaDemographicFilter? =
-    if (expression.isEmpty() || expression.trim() == "true") MetaDemographicFilter.UNFILTERED
-    else null
+    when {
+      expression.isEmpty() || expression.trim() == "true" -> MetaDemographicFilter.UNFILTERED
+      MediaTemplateFilter.admitsEveryMediaTemplate(expression, mediaEventTemplates) ->
+        MetaDemographicFilter.UNFILTERED
+      else -> null
+    }
 
   /**
    * Records as accessible the known ad accounts of the [succeeded] targets, except the account of

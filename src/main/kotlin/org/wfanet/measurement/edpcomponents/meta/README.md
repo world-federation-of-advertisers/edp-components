@@ -24,8 +24,9 @@ Bazel registry).
 2. `MetaEntityLevels` — route each `entity_key` by `entity_type` to a Graph node ID and Insights
    `level`: `campaign`, `ad`/`creative` → `ad`, `ad_set`/`adset` → `adset`, `account`/`ad_account` →
    `account` (node prefixed `act_`). An unknown type skips the request.
-3. `translateFilter` — unfiltered only for now (empty or `true` expression); everything else →
-   `FILTER_NOT_SUPPORTED`. Age/gender breakdown translation is tracked as a TODO (see Status).
+3. `translateFilter` — unfiltered for an empty or `true` expression, or for a filter that admits
+   every media event template when `MEDIA_EVENT_TEMPLATES` is set (see Filters); everything else →
+   `FILTER_NOT_SUPPORTED`. Age and gender terms are not translated (see Filters).
 4. `MetaMarketingApiInsightsClient` — resolve the ad-account timezone, split the interval into the
    Insights queries that cover the effective interval exactly (one daily query for the interior
    whole days, one hourly query per partial boundary day), query Graph API Insights, follow paging,
@@ -264,6 +265,28 @@ lookup only skips attribution; it never fails the query.
 The cross-media-measurement deployment does not set these yet, so lookups are off there until
 world-federation-of-advertisers/cross-media-measurement#4808 adds them.
 
+## Filters
+
+The function answers an unfiltered count for an empty or `true` filter. cross-media-measurement
+BasicReports never send one: each impression qualification filter becomes a condition that an event
+template of its media types is set, so even the AMI filter, which admits every media type, arrives
+as a filter such as `(display != null) || (other != null) || (video != null)`.
+
+Set `MEDIA_EVENT_TEMPLATES` to the comma-separated names of every event template with a media type
+in the deployment's event message, for example `display,other,video` for cross-media-measurement's
+testing `TestEvent`. A filter that is only a disjunction of presence checks over exactly those
+templates, optionally parenthesized, is then answered as an unfiltered count. Any other filter,
+including one restricted to some media types or combined with demographic or engagement terms, still
+skips with `FILTER_NOT_SUPPORTED`. An invalid template name fails the function's startup.
+
+Age and gender terms are not translated. The age and gender on the `DataProvider`'s labeled
+impressions come from the VID model, while Meta Insights breaks impressions down by Meta's own age
+and gender, so a demographically filtered comparison would differ even when nothing is wrong.
+
+This is exact only if every impression the `DataProvider` uploads sets one of those templates, so
+leave `MEDIA_EVENT_TEMPLATES` unset for a deployment until that is confirmed. When it is unset or
+blank, every non-empty filter skips.
+
 ## Status
 
 Implemented: request/response handling, entity-type routing for all four Meta Insights levels,
@@ -273,9 +296,5 @@ of hidden entities to ad accounts through their `EventGroup`s (see Resolving acc
 EventGroups).
 
 Open TODOs (tracked in code):
-- **CEL → breakdown** translation for `age_group` + `gender` — only the unfiltered case is supported
-  today; filtered queries return `FILTER_NOT_SUPPORTED`. Meta does not allow the hourly breakdown
-  alongside `age` or `gender`, so a filtered interval needing hourly boundary queries cannot be
-  answered at all (world-federation-of-advertisers/edp-components#16).
 - **Async Insights** report-run path for large queries.
 - **Sandbox integration test** — world-federation-of-advertisers/edp-components#3.

@@ -30,6 +30,7 @@ kt_jvm_grpc_proto_library(
 kt_jvm_library(
     name = "meta_impression_query",
     srcs = [
+        "MediaTemplateFilter.kt",
         "MetaAdAccountResolver.kt",
         "MetaEntityLevel.kt",
         "MetaEnvironment.kt",

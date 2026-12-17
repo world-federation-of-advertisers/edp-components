@@ -131,6 +131,26 @@ internal object MetaEnvironment {
     )
   }
 
+  /**
+   * The media event templates named by `MEDIA_EVENT_TEMPLATES`, a comma-separated list, or an empty
+   * set when it is unset or blank.
+   *
+   * They are the names of every event template with a media type in the deployment's event message,
+   * e.g. `display,other,video` for cross-media-measurement's testing `TestEvent`. A filter that
+   * admits every one of them is answered as an unfiltered count, which is exact only when every
+   * impression the `DataProvider` uploads sets one of them; leave it unset until that is confirmed.
+   */
+  fun mediaEventTemplates(): Set<String> {
+    val value = nonBlankEnv("MEDIA_EVENT_TEMPLATES") ?: return emptySet()
+    val templates = value.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    for (template in templates) {
+      require(TEMPLATE_NAME.matches(template)) {
+        "MEDIA_EVENT_TEMPLATES has an invalid event template name: $template"
+      }
+    }
+    return templates
+  }
+
   /** The value of the environment variable [name], or null if it is unset or blank. */
   private fun nonBlankEnv(name: String): String? = System.getenv(name)?.ifBlank { null }
 
@@ -138,6 +158,7 @@ internal object MetaEnvironment {
   private val DEFAULT_KINGDOM_REQUEST_TIMEOUT: Duration = Duration.ofSeconds(5)
   private const val DEFAULT_KINGDOM_REQUESTS_PER_SECOND = 4.0
   private val CHANNEL_SHUTDOWN_TIMEOUT: Duration = Duration.ofSeconds(1)
+  private val TEMPLATE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
   /**
    * Retries a lookup the Kingdom was unavailable for, as common-jvm's default service config does.

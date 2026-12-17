@@ -48,6 +48,7 @@ import org.wfanet.measurement.api.v2alpha.EventGroupKt.entityKey
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
 import org.wfanet.measurement.api.v2alpha.GetEventGroupRequest
 import org.wfanet.measurement.api.v2alpha.ImpressionQueryKt.entity
+import org.wfanet.measurement.api.v2alpha.ImpressionQueryKt.eventFilter
 import org.wfanet.measurement.api.v2alpha.copy
 import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.eventGroup
@@ -127,6 +128,32 @@ class MetaImpressionQueryFunctionInvokerTest {
   fun `fails to start when the ad account key is missing`() {
     assertFailsWith<IllegalStateException> {
       queryFunction(QUERY_REQUEST, kingdomEnv(1) - "ENTITY_METADATA_AD_ACCOUNT_ID_KEY")
+    }
+  }
+
+  @Test
+  fun `queries Meta for a filter that admits every media event template in MEDIA_EVENT_TEMPLATES`() {
+    val status =
+      queryFunction(
+        ALL_MEDIA_TEMPLATES_REQUEST,
+        mapOf("MEDIA_EVENT_TEMPLATES" to "display, other,video"),
+      )
+
+    // The filter was answered as an unfiltered count, so Meta was called and rejected the token.
+    assertThat(status).isEqualTo(502)
+    assertThat(metaRequests.get()).isGreaterThan(0)
+  }
+
+  @Test
+  fun `skips a filter that admits every media event template when MEDIA_EVENT_TEMPLATES is unset`() {
+    assertThat(queryFunction(ALL_MEDIA_TEMPLATES_REQUEST, emptyMap())).isEqualTo(200)
+    assertThat(metaRequests.get()).isEqualTo(0)
+  }
+
+  @Test
+  fun `fails to start when MEDIA_EVENT_TEMPLATES names an invalid template`() {
+    assertFailsWith<IllegalStateException> {
+      queryFunction(QUERY_REQUEST, mapOf("MEDIA_EVENT_TEMPLATES" to "display,video != null"))
     }
   }
 
@@ -286,6 +313,16 @@ class MetaImpressionQueryFunctionInvokerTest {
         }
       }
     }
+
+    private val ALL_MEDIA_TEMPLATES_REQUEST =
+      QUERY_REQUEST.copy {
+        query =
+          query.copy {
+            filter = eventFilter {
+              expression = "(display != null) || (other != null) || (video != null)"
+            }
+          }
+      }
 
     private val QUERY_REQUEST_WITH_EVENT_GROUP =
       QUERY_REQUEST.copy {

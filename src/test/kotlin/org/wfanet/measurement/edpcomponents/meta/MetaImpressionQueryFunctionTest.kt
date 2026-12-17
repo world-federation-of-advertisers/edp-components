@@ -57,8 +57,18 @@ class MetaImpressionQueryFunctionTest {
   /** Resolver the function under test uses for `EventGroup` accounts; null means none. */
   private var adAccountResolver: MetaAdAccountResolver? = null
 
-  private fun newFunction(insightsClient: MetaInsightsClient) =
-    MetaImpressionQueryFunction(insightsClient, metrics, { flushes++ }, CLOCK, adAccountResolver)
+  private fun newFunction(
+    insightsClient: MetaInsightsClient,
+    mediaEventTemplates: Set<String> = emptySet(),
+  ) =
+    MetaImpressionQueryFunction(
+      insightsClient,
+      metrics,
+      { flushes++ },
+      CLOCK,
+      adAccountResolver,
+      mediaEventTemplates,
+    )
 
   /** Query counts recorded, by (outcome, entity type). */
   private fun recordedQueries(): Map<Pair<String?, String?>, Long> =
@@ -116,6 +126,10 @@ class MetaImpressionQueryFunctionTest {
     /** Node whose query throws [throwable]; null means every query does. */
     var throwingNodeId: String? = null
 
+    /** Demographic filter of the last query, or null if none. */
+    var lastDemographics: MetaDemographicFilter? = null
+      private set
+
     /** Targets queried so far, across queries, or null if none. */
     val lastTargets: List<MetaInsightsTarget>?
       get() = queriedTargets.toList().ifEmpty { null }
@@ -126,6 +140,7 @@ class MetaImpressionQueryFunctionTest {
       demographics: MetaDemographicFilter,
     ): Long {
       queriedTargets += targets
+      lastDemographics = demographics
       if (
         throwable != null && (throwingNodeId == null || targets.any { it.nodeId == throwingNodeId })
       ) {
@@ -258,6 +273,75 @@ class MetaImpressionQueryFunctionTest {
 
     assertThat(response.hasSkipped()).isTrue()
     assertThat(response.skipped.reason).isEqualTo(SkipReason.FILTER_NOT_SUPPORTED)
+  }
+
+  @Test
+  fun `answers a filter that admits every media event template as an unfiltered count`() {
+    val filters =
+      listOf(
+        ALL_MEDIA_TEMPLATES_FILTER,
+        "(($ALL_MEDIA_TEMPLATES_FILTER))",
+        "video != null || display != null || other != null",
+      )
+    for (filter in filters) {
+      val fake = FakeMetaInsightsClient(result = 12_345L)
+
+      val response =
+        newFunction(fake, MEDIA_EVENT_TEMPLATES)
+          .handle(request(filter = filter, entityIds = listOf("111")))
+
+      assertWithMessage(filter).that(response.hasResult()).isTrue()
+      assertWithMessage(filter).that(response.result.value).isEqualTo(12_345L)
+      assertWithMessage(filter)
+        .that(fake.lastDemographics)
+        .isEqualTo(MetaDemographicFilter.UNFILTERED)
+    }
+  }
+
+  @Test
+  fun `skips a filter that admits every media event template when none are configured`() {
+    val fake = FakeMetaInsightsClient(result = 1L)
+
+    val response =
+      newFunction(fake)
+        .handle(request(filter = ALL_MEDIA_TEMPLATES_FILTER, entityIds = listOf("111")))
+
+    assertThat(response.skipped.reason).isEqualTo(SkipReason.FILTER_NOT_SUPPORTED)
+    assertThat(fake.lastTargets).isNull()
+  }
+
+  @Test
+  fun `skips with FILTER_NOT_SUPPORTED for a filter narrower than every media event template`() {
+    val filters =
+      listOf(
+        // Only some media types.
+        "(display != null) || (video != null)",
+        "video != null",
+        // Every media type, further restricted by demographics.
+        "($ALL_MEDIA_TEMPLATES_FILTER) && (person.age_group == 1 && person.gender == 1)",
+        // Viewability.
+        "display != null && (display.viewable_fraction == 0.5 || display.viewable_fraction == 1.0)",
+        // A term other than a template presence check.
+        "(display != null) || (other != null) || (video.completed_fraction == 1.0)",
+        // A template that is not configured.
+        "(banner_ad != null) || (other != null) || (video != null)",
+        // Unbalanced parentheses.
+        "(($ALL_MEDIA_TEMPLATES_FILTER)",
+        "($ALL_MEDIA_TEMPLATES_FILTER))",
+      )
+    for (filter in filters) {
+      val fake = FakeMetaInsightsClient(result = 1L)
+
+      val response =
+        newFunction(fake, MEDIA_EVENT_TEMPLATES)
+          .handle(request(filter = filter, entityIds = listOf("111")))
+
+      assertWithMessage(filter).that(response.hasSkipped()).isTrue()
+      assertWithMessage(filter)
+        .that(response.skipped.reason)
+        .isEqualTo(SkipReason.FILTER_NOT_SUPPORTED)
+      assertWithMessage(filter).that(fake.lastTargets).isNull()
+    }
   }
 
   @Test
@@ -875,6 +959,10 @@ class MetaImpressionQueryFunctionTest {
     }
 
   companion object {
+    private val MEDIA_EVENT_TEMPLATES = setOf("display", "other", "video")
+    private const val ALL_MEDIA_TEMPLATES_FILTER =
+      "(display != null) || (other != null) || (video != null)"
+
     private const val DATA_PROVIDER_NAME = "dataProviders/edp-meta"
     private const val EVENT_GROUP_NAME = "$DATA_PROVIDER_NAME/eventGroups/eg-111"
     private const val OTHER_EVENT_GROUP_NAME = "$DATA_PROVIDER_NAME/eventGroups/eg-222"
