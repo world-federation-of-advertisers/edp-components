@@ -97,10 +97,10 @@ class FakeMetaGraphApi : AutoCloseable {
    * Insights responses served to successive Insights requests. Setting it restarts the sequence.
    */
   var insightsResponses: List<Response> = emptyList()
-    get() = synchronized(lock) { field }
+    get() = synchronized(lock) { field.toList() }
     set(value) {
       synchronized(lock) {
-        field = value
+        field = value.toList()
         insightsIndex = 0
       }
     }
