@@ -21,7 +21,6 @@ import com.google.protobuf.struct
 import com.google.protobuf.timestamp
 import com.google.protobuf.value
 import com.google.type.interval
-import com.sun.net.httpserver.HttpServer
 import io.grpc.Server
 import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder
@@ -29,20 +28,23 @@ import io.grpc.netty.shaded.io.netty.handler.ssl.ClientAuth
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URI
+import java.net.URLDecoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
 import java.nio.file.Paths
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryRequest
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse
+import org.wfanet.measurement.api.v2alpha.DataProviderImpressionQueryResponse.SkipDetail.SkipReason
 import org.wfanet.measurement.api.v2alpha.EventGroup
 import org.wfanet.measurement.api.v2alpha.EventGroupKt.entityKey
 import org.wfanet.measurement.api.v2alpha.EventGroupsGrpcKt.EventGroupsCoroutineImplBase
@@ -53,6 +55,7 @@ import org.wfanet.measurement.api.v2alpha.dataProviderImpressionQueryRequest
 import org.wfanet.measurement.api.v2alpha.eventGroup
 import org.wfanet.measurement.api.v2alpha.eventGroupMetadata
 import org.wfanet.measurement.api.v2alpha.impressionQuery
+import org.wfanet.measurement.edpcomponents.meta.testing.FakeMetaGraphApi
 import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
 
 /**
@@ -62,25 +65,14 @@ import org.wfanet.measurement.gcloud.testing.FunctionsFrameworkInvokerProcess
  */
 @RunWith(JUnit4::class)
 class MetaImpressionQueryFunctionInvokerTest {
-  private val metaRequests = AtomicInteger()
-  private var metaErrorBody = AUTH_ERROR_BODY
-  private lateinit var metaServer: HttpServer
+  // Rejects every call unless a test says otherwise.
+  private var graphApi =
+    FakeMetaGraphApi().apply {
+      responseToEveryRequest = FakeMetaGraphApi.Response.INVALID_ACCESS_TOKEN
+    }
   private lateinit var functionProcess: FunctionsFrameworkInvokerProcess
   private val kingdomRequests = CopyOnWriteArrayList<String>()
   private lateinit var kingdomServer: Server
-
-  @Before
-  fun startFakeMeta() {
-    // Rejects every call with [metaErrorBody].
-    metaServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    metaServer.createContext("/") { exchange ->
-      metaRequests.incrementAndGet()
-      val body = metaErrorBody.toByteArray()
-      exchange.sendResponseHeaders(400, body.size.toLong())
-      exchange.responseBody.use { it.write(body) }
-    }
-    metaServer.start()
-  }
 
   @After
   fun tearDown() {
@@ -90,22 +82,22 @@ class MetaImpressionQueryFunctionInvokerTest {
     if (::kingdomServer.isInitialized) {
       kingdomServer.shutdownNow()
     }
-    metaServer.stop(0)
+    graphApi.close()
   }
 
   @Test
   fun `returns 502 at the function boundary when Meta rejects the credentials`() {
     assertThat(queryFunction(QUERY_REQUEST, emptyMap())).isEqualTo(502)
     // The 502 came from Meta rejecting the token, not from a failure before Meta was called.
-    assertThat(metaRequests.get()).isGreaterThan(0)
+    assertThat(graphApi.requests).isNotEmpty()
   }
 
   @Test
   fun `returns 403 at the function boundary when Meta denies access to the ad account`() {
-    metaErrorBody = PERMISSION_ERROR_BODY
+    graphApi.responseToEveryRequest = FakeMetaGraphApi.Response.PERMISSION_DENIED
 
     assertThat(queryFunction(QUERY_REQUEST, emptyMap())).isEqualTo(403)
-    assertThat(metaRequests.get()).isGreaterThan(0)
+    assertThat(graphApi.requests).isNotEmpty()
   }
 
   @Test
@@ -132,7 +124,7 @@ class MetaImpressionQueryFunctionInvokerTest {
 
   @Test
   fun `looks up the EventGroup of a hidden entity over mutual TLS`() {
-    metaErrorBody = HIDDEN_ENTITY_ERROR_BODY
+    graphApi.responseToEveryRequest = FakeMetaGraphApi.Response.ENTITY_NOT_FOUND
     val kingdomPort = startFakeKingdom()
 
     val status = queryFunction(QUERY_REQUEST_WITH_EVENT_GROUP, kingdomEnv(kingdomPort))
@@ -142,6 +134,58 @@ class MetaImpressionQueryFunctionInvokerTest {
     // The fake Kingdom answers only a client presenting a certificate signed by the trusted root,
     // over a connection whose server certificate matches KINGDOM_CERT_HOST.
     assertThat(kingdomRequests).containsExactly(EVENT_GROUP_NAME)
+  }
+
+  @Test
+  fun `queries the campaign's Insights over the ad account's days with Meta's inclusive end`() {
+    useGraphApi(FakeMetaGraphApi.servingImpressions(1234))
+
+    val response = queryFunctionResponse(DAY_ALIGNED_QUERY_REQUEST, emptyMap())
+
+    assertThat(response.statusCode()).isEqualTo(200)
+    val queryResponse = DataProviderImpressionQueryResponse.parseFrom(response.body())
+    assertThat(queryResponse.requestId).isEqualTo(DAY_ALIGNED_QUERY_REQUEST.requestId)
+    assertThat(queryResponse.result.value).isEqualTo(1234L)
+    val insightsRequest = graphApi.insightsRequests.single()
+    assertThat(insightsRequest.path).endsWith("/111/insights")
+    val query = URLDecoder.decode(insightsRequest.rawQuery, StandardCharsets.UTF_8)
+    assertThat(query).contains("level=campaign")
+    // The fake ad account is in UTC, and Meta's `until` is inclusive.
+    assertThat(query).contains("""time_range={"since":"2026-07-01","until":"2026-07-02"}""")
+  }
+
+  @Test
+  fun `skips with ENTITY_NOT_FOUND when Insights hides the entity`() {
+    useGraphApi(FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.ENTITY_NOT_FOUND))
+
+    val response = queryFunctionResponse(DAY_ALIGNED_QUERY_REQUEST, emptyMap())
+
+    assertThat(response.statusCode()).isEqualTo(200)
+    val queryResponse = DataProviderImpressionQueryResponse.parseFrom(response.body())
+    assertThat(queryResponse.skipped.reason).isEqualTo(SkipReason.ENTITY_NOT_FOUND)
+    assertThat(graphApi.insightsRequests).isNotEmpty()
+  }
+
+  @Test
+  fun `returns 502 when Meta rejects the token at Insights`() {
+    useGraphApi(FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.INVALID_ACCESS_TOKEN))
+
+    assertThat(queryFunction(DAY_ALIGNED_QUERY_REQUEST, emptyMap())).isEqualTo(502)
+    assertThat(graphApi.insightsRequests).isNotEmpty()
+  }
+
+  @Test
+  fun `returns 403 when Meta denies access at Insights`() {
+    useGraphApi(FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.PERMISSION_DENIED))
+
+    assertThat(queryFunction(DAY_ALIGNED_QUERY_REQUEST, emptyMap())).isEqualTo(403)
+    assertThat(graphApi.insightsRequests).isNotEmpty()
+  }
+
+  /** Replaces the default rejecting fake with [fake], which [tearDown] closes. */
+  private fun useGraphApi(fake: FakeMetaGraphApi) {
+    graphApi.close()
+    graphApi = fake
   }
 
   /**
@@ -196,7 +240,16 @@ class MetaImpressionQueryFunctionInvokerTest {
   private fun queryFunction(
     request: DataProviderImpressionQueryRequest,
     extraEnv: Map<String, String>,
-  ): Int {
+  ): Int = queryFunctionResponse(request, extraEnv).statusCode()
+
+  /**
+   * Starts the function against the fake Graph API with [extraEnv] added to its environment, sends
+   * [request], and returns its response.
+   */
+  private fun queryFunctionResponse(
+    request: DataProviderImpressionQueryRequest,
+    extraEnv: Map<String, String>,
+  ): HttpResponse<ByteArray> {
     functionProcess =
       FunctionsFrameworkInvokerProcess(
         javaBinaryPath = FUNCTION_BINARY_PATH,
@@ -208,7 +261,7 @@ class MetaImpressionQueryFunctionInvokerTest {
           "META_ACCESS_TOKEN" to "dummy-token",
           "META_APP_SECRET" to "dummy-secret",
           "DATA_PROVIDER_NAME" to "dataProviders/edp-meta",
-          "META_GRAPH_API_BASE" to "http://127.0.0.1:${metaServer.address.port}",
+          "META_GRAPH_API_BASE" to graphApi.baseUri,
         ) + extraEnv
       )
     }
@@ -220,9 +273,9 @@ class MetaImpressionQueryFunctionInvokerTest {
             .header("Content-Type", "application/x-protobuf")
             .POST(HttpRequest.BodyPublishers.ofByteArray(request.toByteArray()))
             .build(),
-          HttpResponse.BodyHandlers.discarding(),
+          HttpResponse.BodyHandlers.ofByteArray(),
         )
-    return response.statusCode()
+    return response
   }
 
   companion object {
@@ -242,14 +295,6 @@ class MetaImpressionQueryFunctionInvokerTest {
     private const val FUNCTION_TARGET =
       "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunction"
 
-    private const val AUTH_ERROR_BODY =
-      """{"error":{"message":"Error validating access token","type":"OAuthException",""" +
-        """"code":190,"error_subcode":463}}"""
-
-    private const val PERMISSION_ERROR_BODY =
-      """{"error":{"message":"(#200) Requires ads_read permission","type":"OAuthException",""" +
-        """"code":200}}"""
-
     private val TESTDATA_DIR =
       Paths.get("src", "test", "kotlin", "org", "wfanet", "measurement", "edpcomponents", "meta")
         .resolve("testdata")
@@ -265,10 +310,6 @@ class MetaImpressionQueryFunctionInvokerTest {
       entityType = "campaign"
       entityId = "111"
     }
-
-    private const val HIDDEN_ENTITY_ERROR_BODY =
-      """{"error":{"message":"Unsupported get request","type":"GraphMethodException",""" +
-        """"code":100,"error_subcode":33}}"""
 
     private val QUERY_REQUEST = dataProviderImpressionQueryRequest {
       requestId = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
@@ -286,6 +327,18 @@ class MetaImpressionQueryFunctionInvokerTest {
         }
       }
     }
+
+    // Two whole UTC days.
+    private val DAY_ALIGNED_QUERY_REQUEST =
+      QUERY_REQUEST.copy {
+        query =
+          query.copy {
+            timeInterval = interval {
+              startTime = timestamp { seconds = Instant.parse("2026-07-01T00:00:00Z").epochSecond }
+              endTime = timestamp { seconds = Instant.parse("2026-07-03T00:00:00Z").epochSecond }
+            }
+          }
+      }
 
     private val QUERY_REQUEST_WITH_EVENT_GROUP =
       QUERY_REQUEST.copy {

@@ -203,6 +203,35 @@ Managed deployment lives in cross-media-measurement's Terraform: the edp-aggrega
 the function with its `http-cloud-function` module, from the version pinned in each environment's
 tfvars.
 
+## Testing against a fake Graph API
+
+The `meta-impression-query-testing` artifact
+(`org.wfanet.measurement.edpcomponents.meta:meta-impression-query-testing`) holds
+`FakeMetaGraphApi`, a fake Meta Graph API on a local port. It is published to this repository's
+GitHub Packages at the same version as the function JAR, so use the two together. It is for tests
+only. Like every GitHub Packages artifact, it needs credentials to download, even though the
+repository is public.
+
+Start the function JAR with `META_GRAPH_API_BASE` set to the fake's `baseUri`, plus any
+`META_ACCESS_TOKEN` and `META_APP_SECRET`:
+
+```kotlin
+FakeMetaGraphApi.servingImpressions(1234).use { graphApi ->
+  // Run the function with META_GRAPH_API_BASE=graphApi.baseUri, query whole UTC days, and
+  // expect a result of 1234.
+}
+FakeMetaGraphApi.failingWith(FakeMetaGraphApi.Response.ENTITY_NOT_FOUND).use { graphApi ->
+  // Expect a response skipped with ENTITY_NOT_FOUND.
+}
+```
+
+`servingImpressions` and `failingWith`, the `Response` constants, `baseUri`, `requests` and
+`close` are the stable surface. `servingImpressions` answers whole-day intervals in the fake ad
+account's timezone, UTC by default. `failingWith` fails only the Insights request; the ad account
+lookups still succeed. The fake's other properties serve this repository's own client tests and
+may change. Checks of Meta's URLs, queries and error payloads belong in this repository's tests,
+not in consumers'.
+
 ## Metrics
 
 The function records the provider-neutral metrics shared by every edp-components Cloud Function
