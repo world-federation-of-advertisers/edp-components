@@ -176,8 +176,8 @@ jobs:
               -Dfile="$jar_path" \
               -DpomFile="$pom_path"
           }
-          # The testing JAR first: it is new, so it is the likelier upload to fail. It is a plain
-          # library JAR that needs the Kotlin standard library and the JDK's jdk.httpserver module.
+          # A plain library JAR that needs the Kotlin standard library and the JDK's jdk.httpserver
+          # module.
           deploy_jar "$TESTING_BAZEL_TARGET_LABEL" "$TESTING_ARTIFACT_ID" \
             "<dependencies><dependency><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-stdlib</artifactId><version>${KOTLIN_STDLIB_VERSION}</version></dependency></dependencies>"
           # The uber JAR bundles its dependencies.
