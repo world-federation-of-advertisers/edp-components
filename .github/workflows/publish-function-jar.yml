@@ -15,7 +15,9 @@
 
 # Publishes the Meta impression-query Cloud Function deploy JAR to this repository's GitHub
 # Packages, so cross-media-measurement's Terraform can download it the same way it downloads its own
-# Cloud Function JARs.
+# Cloud Function JARs. Also publishes, at the same version, the meta-impression-query-testing library
+# with a fake Meta Graph API, so consumers can test against the function without Meta's URLs or
+# payloads.
 name: Publish function JAR
 run-name: Publish function JAR | package-version=${{ inputs.package-version || github.sha }}
 
@@ -39,8 +41,10 @@ jobs:
       packages: write
     env:
       BAZEL_TARGET_LABEL: //src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:MetaImpressionQueryFunction_deploy.jar
+      TESTING_BAZEL_TARGET_LABEL: //src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/testing:testing
       ARTIFACT_GROUP_ID: org.wfanet.measurement.edpcomponents.meta
       ARTIFACT_ID: meta-impression-query
+      TESTING_ARTIFACT_ID: meta-impression-query-testing
     steps:
       - name: Check out revision
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -82,19 +86,25 @@ jobs:
               exit 1
             fi
             artifact_version="$PACKAGE_VERSION"
-          else
+          elif [[ "$PACKAGE_VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
             artifact_version="0.0.0-${PACKAGE_VERSION}-SNAPSHOT"
+          else
+            echo "package-version may contain only letters, digits, '.', '_' and '-'" >&2
+            exit 1
           fi
           echo "artifact-version=$artifact_version" >> "$GITHUB_OUTPUT"
 
-      - name: Build deploy JAR
-        run: bazel build "$BAZEL_TARGET_LABEL"
+      - name: Build JARs
+        run: bazel build "$BAZEL_TARGET_LABEL" "$TESTING_BAZEL_TARGET_LABEL"
 
       - name: Publish to GitHub Packages
         env:
           MAVEN_USERNAME: ${{ github.actor }}
           MAVEN_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           ARTIFACT_VERSION: ${{ steps.version.outputs.artifact-version }}
+          REPOSITORY_URL: https://maven.pkg.github.com/${{ github.repository }}
+          # The version testing:testing is compiled against; see maven_install.json.
+          KOTLIN_STDLIB_VERSION: 2.2.21
         run: |
           mkdir -p ~/.m2
           cat > ~/.m2/settings.xml <<SETTINGS
@@ -108,13 +118,67 @@ jobs:
             </servers>
           </settings>
           SETTINGS
-          jar_path="$(bazel cquery "$BAZEL_TARGET_LABEL" --output=files)"
-          mvn -B -e deploy:deploy-file \
-            -Durl="https://maven.pkg.github.com/${{ github.repository }}" \
-            -DrepositoryId=github \
-            -Dfile="$jar_path" \
-            -DgroupId="$ARTIFACT_GROUP_ID" \
-            -DartifactId="$ARTIFACT_ID" \
-            -Dversion="$ARTIFACT_VERSION" \
-            -DgeneratePom=true \
-            -Dpackaging=jar
+          # An explicit POM, because deploy-file otherwise reuses the first pom.xml embedded in the
+          # JAR, which in the deploy JAR belongs to a bundled dependency.
+          #
+          # GitHub Packages refuses to republish a non-SNAPSHOT version, so a rerun after one of the
+          # two uploads failed would fail on the one that succeeded. An artifact whose JAR and POM are
+          # both already published with the same content is skipped instead. Any other published
+          # state, such as a missing or different POM, fails because it cannot be repaired in place.
+          #
+          # Prints "absent", "same" or "different" for the published copy of a local file.
+          published_state() {
+            local url="$1" local_path="$2" published="$RUNNER_TEMP/published"
+            if ! curl -sfL -u "$MAVEN_USERNAME:$MAVEN_PASSWORD" -o "$published" "$url"; then
+              echo absent
+            elif cmp -s "$published" "$local_path"; then
+              echo same
+            else
+              echo different
+            fi
+          }
+          deploy_jar() {
+            local target="$1" artifact_id="$2" dependencies="$3" jar_name jar_path pom_path
+            jar_name="$(basename "${target##*:}" .jar).jar"
+            jar_path="$(bazel cquery "$target" --output=files | grep "/${jar_name}$")"
+            if [[ "$(wc -l <<<"$jar_path")" -ne 1 ]]; then
+              echo "Expected exactly one ${jar_name} for $target, got: $jar_path" >&2
+              exit 1
+            fi
+            pom_path="$RUNNER_TEMP/$artifact_id.pom"
+            cat > "$pom_path" <<POM
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>${ARTIFACT_GROUP_ID}</groupId>
+            <artifactId>${artifact_id}</artifactId>
+            <version>${ARTIFACT_VERSION}</version>
+            <packaging>jar</packaging>
+            ${dependencies}
+          </project>
+          POM
+            if [[ "$ARTIFACT_VERSION" != *-SNAPSHOT ]]; then
+              local base jar_state pom_state
+              base="$REPOSITORY_URL/${ARTIFACT_GROUP_ID//.//}/$artifact_id/$ARTIFACT_VERSION/$artifact_id-$ARTIFACT_VERSION"
+              jar_state="$(published_state "$base.jar" "$jar_path")"
+              pom_state="$(published_state "$base.pom" "$pom_path")"
+              if [[ "$jar_state" == same && "$pom_state" == same ]]; then
+                echo "$artifact_id:$ARTIFACT_VERSION is already published with this JAR and POM; skipping"
+                return
+              fi
+              if [[ "$jar_state" != absent || "$pom_state" != absent ]]; then
+                echo "$artifact_id:$ARTIFACT_VERSION is already published with a JAR that is $jar_state and a POM that is $pom_state" >&2
+                exit 1
+              fi
+            fi
+            mvn -B -e deploy:deploy-file \
+              -Durl="$REPOSITORY_URL" \
+              -DrepositoryId=github \
+              -Dfile="$jar_path" \
+              -DpomFile="$pom_path"
+          }
+          # A plain library JAR that needs the Kotlin standard library and the JDK's jdk.httpserver
+          # module.
+          deploy_jar "$TESTING_BAZEL_TARGET_LABEL" "$TESTING_ARTIFACT_ID" \
+            "<dependencies><dependency><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-stdlib</artifactId><version>${KOTLIN_STDLIB_VERSION}</version></dependency></dependencies>"
+          # The uber JAR bundles its dependencies.
+          deploy_jar "$BAZEL_TARGET_LABEL" "$ARTIFACT_ID" ""

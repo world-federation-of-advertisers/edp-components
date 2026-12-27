@@ -20,9 +20,6 @@ import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.timestamp
 import com.google.type.interval
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.net.http.HttpClient
@@ -33,61 +30,39 @@ import java.util.logging.LogRecord
 import java.util.logging.Logger
 import kotlin.test.assertFailsWith
 import org.junit.After
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
+import org.wfanet.measurement.edpcomponents.meta.testing.FakeMetaGraphApi
 
 @RunWith(JUnit4::class)
 class MetaMarketingApiInsightsClientTest {
 
-  private lateinit var server: HttpServer
-  private val requestUris = mutableListOf<URI>()
+  private val graphApi = FakeMetaGraphApi().apply { timezoneBody = TOKYO_TIMEZONE }
+
+  private val requestUris: List<URI>
+    get() = graphApi.requests
 
   /** Ordered insights responses (status, body) served to successive `/insights` requests. */
-  private var insightsResponses: List<Pair<Int, String>> = emptyList()
-  private var insightsIndex = 0
-  private var accountIdBody = """{"account_id":"999","id":"111"}"""
-  private var timezoneBody = """{"timezone_name":"Asia/Tokyo","id":"act_999"}"""
+  private var insightsResponses: List<Pair<Int, String>>
+    get() = graphApi.insightsResponses.map { it.status to it.body }
+    set(value) {
+      graphApi.insightsResponses =
+        value.map { (status, body) -> FakeMetaGraphApi.Response(status, body) }
+    }
+
+  private var accountIdBody by graphApi::accountIdBody
+  private var timezoneBody by graphApi::timezoneBody
 
   /** Value served as `x-business-use-case-usage`, or null to omit the header. */
-  private var quotaHeader: String? = null
+  private var quotaHeader by graphApi::businessUseCaseUsageHeader
 
   /** Value served as `x-fb-ads-insights-throttle`, or null to omit the header. */
-  private var adsInsightsThrottleHeader: String? = null
-
-  @Before
-  fun startServer() {
-    server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    server.createContext("/") { exchange -> handle(exchange) }
-    server.start()
-  }
+  private var adsInsightsThrottleHeader by graphApi::adsInsightsThrottleHeader
 
   @After
   fun stopServer() {
-    server.stop(0)
-  }
-
-  private fun handle(exchange: HttpExchange) {
-    requestUris.add(exchange.requestURI)
-    val path = exchange.requestURI.path
-    val query = exchange.requestURI.rawQuery ?: ""
-    val (status, body) =
-      when {
-        path.endsWith("/insights") ->
-          insightsResponses.getOrNull(insightsIndex++)
-            ?: (500 to """{"error":{"message":"no canned insights response","code":0}}""")
-        query.contains("fields=account_id") -> 200 to accountIdBody
-        query.contains("fields=timezone_name") -> 200 to timezoneBody
-        else -> 500 to """{"error":{"message":"unexpected request","code":1}}"""
-      }
-    val bytes = body.toByteArray(StandardCharsets.UTF_8)
-    quotaHeader?.let { exchange.responseHeaders.add("x-business-use-case-usage", it) }
-    adsInsightsThrottleHeader?.let {
-      exchange.responseHeaders.add("x-fb-ads-insights-throttle", it)
-    }
-    exchange.sendResponseHeaders(status, bytes.size.toLong())
-    exchange.responseBody.use { it.write(bytes) }
+    graphApi.close()
   }
 
   /**
@@ -98,7 +73,7 @@ class MetaMarketingApiInsightsClientTest {
       accessToken = ACCESS_TOKEN,
       appSecret = APP_SECRET,
       apiVersion = API_VERSION,
-      graphApiBase = "http://127.0.0.1:${server.address.port}",
+      graphApiBase = graphApi.baseUri,
       httpClient = HttpClient.newHttpClient(),
       quotaLogSampleInterval = quotaLogSampleInterval,
     )
@@ -151,7 +126,7 @@ class MetaMarketingApiInsightsClientTest {
     // Meta's paging.next echoes access_token but omits appsecret_proof; the client must re-append
     // it.
     val nextUri =
-      "http://127.0.0.1:${server.address.port}/$API_VERSION/111/insights?after=CURSOR&access_token=$ACCESS_TOKEN"
+      "${graphApi.baseUri}/$API_VERSION/111/insights?after=CURSOR&access_token=$ACCESS_TOKEN"
     insightsResponses =
       listOf(
         200 to """{"data":[{"impressions":"100"}],"paging":{"next":"$nextUri"}}""",
@@ -372,7 +347,6 @@ class MetaMarketingApiInsightsClientTest {
     // Each code has to be exercised: they are what distinguishes a throttle from an ordinary 400,
     // so one going unclassified would silently regress to a generic API error.
     for (code in listOf(80000L, 80004L, 4L, 17L, 341L, 613L)) {
-      insightsIndex = 0
       insightsResponses = listOf(400 to """{"error":{"message":"too many calls","code":$code}}""")
 
       assertFailsWith<MetaRateLimitException>("code $code should classify as a throttle") {
@@ -386,7 +360,6 @@ class MetaMarketingApiInsightsClientTest {
     // 80001 and 32 are documented for the Pages API. This client calls ad objects and Insights, so
     // treating them as throttles here would be classifying a response we cannot receive.
     for (code in listOf(80001L, 32L)) {
-      insightsIndex = 0
       insightsResponses = listOf(400 to """{"error":{"message":"page limit","code":$code}}""")
 
       val failure =
@@ -504,7 +477,6 @@ class MetaMarketingApiInsightsClientTest {
   fun `classifies every permission error code as MetaPermissionDeniedException`() {
     // 10 and the whole 200-299 family mean the token is valid but lacks this ad account.
     for (code in listOf(10L, 200L, 250L, 299L)) {
-      insightsIndex = 0
       insightsResponses =
         listOf(
           400 to
@@ -521,7 +493,6 @@ class MetaMarketingApiInsightsClientTest {
   @Test
   fun `does not classify codes either side of the permission range as permission denied`() {
     for (code in listOf(199L, 300L)) {
-      insightsIndex = 0
       insightsResponses = listOf(400 to """{"error":{"message":"other","code":$code}}""")
 
       val failure =
@@ -901,7 +872,7 @@ class MetaMarketingApiInsightsClientTest {
   @Test
   fun `follows paging on an hourly boundary query`() {
     val nextUri =
-      "http://127.0.0.1:${server.address.port}/$API_VERSION/111/insights?after=HOURS&access_token=$ACCESS_TOKEN"
+      "${graphApi.baseUri}/$API_VERSION/111/insights?after=HOURS&access_token=$ACCESS_TOKEN"
     insightsResponses =
       listOf(
         200 to """{"data":[${hourlyRow(9, 4L)}],"paging":{"next":"$nextUri"}}""",
@@ -1162,8 +1133,7 @@ class MetaMarketingApiInsightsClientTest {
     // and a label with no second endpoint at all.
     val badLabels = listOf("midday", "09:30:00 - 09:59:59", "09:00:00 - 10:59:59", "09:00:00")
     for (label in badLabels) {
-      requestUris.clear()
-      insightsIndex = 0
+      graphApi.clearRequests()
       insightsResponses =
         listOf(
           200 to
@@ -1189,6 +1159,7 @@ class MetaMarketingApiInsightsClientTest {
     private const val ACCESS_TOKEN = "test-token"
     private const val APP_SECRET = "test-secret"
     private const val API_VERSION = "v25.0"
+    private const val TOKYO_TIMEZONE = """{"timezone_name":"Asia/Tokyo","id":"act_999"}"""
     private val UNFILTERED = MetaDemographicFilter.UNFILTERED
 
     // Small enough that the sampling test can reach three entries in a handful of queries.

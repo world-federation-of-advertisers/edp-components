@@ -25,6 +25,7 @@ kt_jvm_test(
     srcs = ["MetaImpressionQueryFunctionTest.kt"],
     test_class = "org.wfanet.measurement.edpcomponents.meta.MetaImpressionQueryFunctionTest",
     deps = [
+        ":fake_http",
         "//imports/java/com/google/common/truth",
         "//imports/java/com/google/protobuf",
         "//imports/java/io/opentelemetry/api",
@@ -36,7 +37,6 @@ kt_jvm_test(
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:event_group_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:meta_impression_query",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/telemetry",
-        ":fake_http",
     ],
 )
 
@@ -85,6 +85,7 @@ kt_jvm_test(
         "//imports/kotlin/test",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:data_provider_impression_query_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:meta_impression_query",
+        "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/testing",
     ],
 )
 
@@ -153,6 +154,7 @@ kt_jvm_test(
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:data_provider_impression_query_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:event_group_kt_jvm_proto",
         "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta:event_groups_service_kt_jvm_grpc_proto",
+        "//src/main/kotlin/org/wfanet/measurement/edpcomponents/meta/testing",
     ],
 )
 

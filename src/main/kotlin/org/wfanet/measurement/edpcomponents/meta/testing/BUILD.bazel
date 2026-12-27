@@ -1,0 +1,13 @@
+load("@wfa_rules_kotlin_jvm//kotlin:defs.bzl", "kt_jvm_library")
+
+package(
+    default_testonly = True,
+    default_visibility = ["//visibility:public"],
+)
+
+# Fake Meta Graph API. Published on its own as the meta-impression-query-testing artifact, so
+# consumers of the function can test against it without depending on Meta's URLs or payloads.
+kt_jvm_library(
+    name = "testing",
+    srcs = ["FakeMetaGraphApi.kt"],
+)
